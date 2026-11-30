@@ -4,6 +4,8 @@
 
 ![TruthLens AI Logo](https://img.shields.io/badge/TruthLens-AI-purple?style=for-the-badge&logo=brain)
 
+![Demo](docs/demo.gif)
+
 **Detect. Analyze. Trust.**
 
 Advanced AI-powered news credibility analyzer helping you detect misinformation, analyze bias, and verify sources in real-time.

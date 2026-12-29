@@ -80,7 +80,7 @@ class BiasDetector:
             sentiment = self._analyze_sentiment(text)
             
             # Clickbait analysis
-            clickbait = self._analyze_clickbait(text_lower)
+            clickbait = self._analyze_clickbait(text)
             
             # Overall bias score
             overall_bias = self._calculate_overall_bias(
@@ -268,8 +268,9 @@ class BiasDetector:
                 "error": "Sentiment analysis failed"
             }
     
-    def _analyze_clickbait(self, text_lower: str) -> Dict[str, Any]:
+    def _analyze_clickbait(self, text: str) -> Dict[str, Any]:
         """Analyze clickbait characteristics"""
+        text_lower = text.lower()
         
         clickbait_patterns = [
             r'\d+\s+(ways|things|reasons|facts|secrets)',

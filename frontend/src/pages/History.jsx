@@ -1,231 +1,82 @@
-import React from 'react';
-import { motion } from 'framer-motion';
-import { Clock, Trash2, Eye, Search, Filter } from 'lucide-react';
-import { useAnalysisStore } from '../stores/authStore';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { deleteSaved, getHistory } from '../api';
+import { useSession } from '../store';
 
-const History = () => {
-  const { analysisHistory, clearHistory } = useAnalysisStore();
+export default function History() {
+  const token = useSession((s) => s.token);
+  const [items, setItems] = useState(null);
+  const [total, setTotal] = useState(0);
+  const [asking, setAsking] = useState(null);
+  const [error, setError] = useState('');
 
-  const formatDate = (dateString) => {
-    const date = new Date(dateString);
-    return date.toLocaleDateString('en-US', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit'
-    });
-  };
+  useEffect(() => {
+    if (!token) return undefined;
+    let ignore = false;
+    getHistory().then(
+      (page) => { if (!ignore) { setItems(page.articles); setTotal(page.total); } },
+      (problem) => !ignore && setError(problem.message),
+    );
+    return () => { ignore = true; };
+  }, [token]);
 
-  const getCredibilityColor = (score) => {
-    if (score >= 80) return 'text-green-400';
-    if (score >= 60) return 'text-yellow-400';
-    if (score >= 40) return 'text-orange-400';
-    return 'text-red-400';
-  };
+  const more = () =>
+    getHistory(items.length).then((page) => setItems([...items, ...page.articles]), (problem) => setError(problem.message));
 
-  const getCredibilityLabel = (score) => {
-    if (score >= 80) return 'High';
-    if (score >= 60) return 'Moderate';
-    if (score >= 40) return 'Low';
-    return 'Very Low';
-  };
-
-  const handleClearHistory = () => {
-    if (window.confirm('Are you sure you want to clear all analysis history?')) {
-      clearHistory();
-    }
-  };
-
-  const containerVariants = {
-    hidden: { opacity: 0 },
-    visible: {
-      opacity: 1,
-      transition: {
-        duration: 0.6,
-        staggerChildren: 0.1,
-      },
-    },
-  };
-
-  const itemVariants = {
-    hidden: { y: 20, opacity: 0 },
-    visible: {
-      y: 0,
-      opacity: 1,
-      transition: {
-        type: 'spring',
-        stiffness: 100,
-      },
-    },
-  };
+  const remove = (id) =>
+    deleteSaved(id).then(
+      () => { setItems(items.filter((i) => i.article_id !== id)); setTotal(total - 1); setAsking(null); setError(''); },
+      (problem) => setError(problem.message),
+    );
 
   return (
-    <motion.div
-      initial="hidden"
-      animate="visible"
-      variants={containerVariants}
-      className="max-w-6xl mx-auto"
-    >
-      {/* Header */}
-      <motion.div variants={itemVariants} className="mb-8">
-        <div className="glass-morphism rounded-2xl p-6">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h1 className="text-3xl font-bold gradient-text mb-2">Analysis History</h1>
-              <p className="text-white/80">
-                Your previous news credibility analyses
-              </p>
-            </div>
-            <div className="flex space-x-3">
-              <div className="relative">
-                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-white/60" />
-                <input
-                  type="text"
-                  placeholder="Search history..."
-                  className="pl-10 pr-4 py-2 bg-white/10 border border-white/20 rounded-lg text-white placeholder-white/50 focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent transition-all"
-                />
-              </div>
-              <button className="p-2 bg-white/10 hover:bg-white/20 rounded-lg transition-all">
-                <Filter className="w-4 h-4 text-white" />
-              </button>
-              {analysisHistory.length > 0 && (
-                <button
-                  onClick={handleClearHistory}
-                  className="p-2 bg-red-500/20 hover:bg-red-500/30 rounded-lg transition-all"
-                >
-                  <Trash2 className="w-4 h-4 text-red-400" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Stats */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-            <div className="text-center p-4 bg-white/5 rounded-xl">
-              <p className="text-2xl font-bold text-white mb-1">
-                {analysisHistory.length}
-              </p>
-              <p className="text-white/60 text-sm">Total Analyses</p>
-            </div>
-            <div className="text-center p-4 bg-white/5 rounded-xl">
-              <p className="text-2xl font-bold text-green-400 mb-1">
-                {analysisHistory.filter(a => a.credibility_score >= 80).length}
-              </p>
-              <p className="text-white/60 text-sm">High Credibility</p>
-            </div>
-            <div className="text-center p-4 bg-white/5 rounded-xl">
-              <p className="text-2xl font-bold text-red-400 mb-1">
-                {analysisHistory.filter(a => a.fake_probability >= 80).length}
-              </p>
-              <p className="text-white/60 text-sm">Likely Fake</p>
-            </div>
-            <div className="text-center p-4 bg-white/5 rounded-xl">
-              <p className="text-2xl font-bold text-white mb-1">
-                {analysisHistory.length > 0 
-                  ? (analysisHistory.reduce((sum, a) => sum + a.credibility_score, 0) / analysisHistory.length).toFixed(1)
-                  : '0'
-                }%
-              </p>
-              <p className="text-white/60 text-sm">Avg Credibility</p>
-            </div>
-          </div>
-        </div>
-      </motion.div>
-
-      {/* History List */}
-      <motion.div variants={itemVariants} className="space-y-4">
-        {analysisHistory.length === 0 ? (
-          <div className="glass-morphism rounded-2xl p-12 text-center">
-            <Clock className="w-16 h-16 text-white/60 mx-auto mb-4" />
-            <h3 className="text-xl font-bold text-white mb-2">No Analysis History</h3>
-            <p className="text-white/80 mb-6">
-              You haven't analyzed any content yet. Start by analyzing some news articles or text.
-            </p>
-            <button
-              onClick={() => window.location.href = '/'}
-              className="inline-flex items-center space-x-2 bg-gradient-to-r from-purple-500 to-blue-500 text-white px-6 py-3 rounded-xl font-semibold hover:scale-105 transition-all"
-            >
-              <span>Analyze Content</span>
-            </button>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {analysisHistory.map((analysis, index) => (
-              <motion.div
-                key={analysis.article_id}
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.3, delay: 0.1 + index * 0.05 }}
-                className="glass-morphism rounded-2xl p-6 hover:scale-[1.02] transition-all cursor-pointer"
-                onClick={() => {
-                  // Set current analysis and navigate to dashboard
-                  const { setAnalysis } = useAnalysisStore.getState();
-                  setAnalysis(analysis);
-                  window.location.href = '/dashboard';
-                }}
-              >
-                <div className="flex items-start justify-between">
-                  <div className="flex-1">
-                    <div className="flex items-center space-x-3 mb-2">
-                      <h3 className="text-lg font-semibold text-white">
-                        {analysis.title || 'Untitled Analysis'}
-                      </h3>
-                      <span className={`px-2 py-1 rounded-full text-xs font-medium ${getCredibilityColor(analysis.credibility_score)}`}>
-                        {getCredibilityLabel(analysis.credibility_score)}
-                      </span>
-                    </div>
-                    
-                    {analysis.url && (
-                      <p className="text-white/60 text-sm mb-2 truncate">
-                        {analysis.url}
-                      </p>
-                    )}
-
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-3">
-                      <div>
-                        <p className="text-white/60 text-xs">Credibility</p>
-                        <p className={`text-lg font-bold ${getCredibilityColor(analysis.credibility_score)}`}>
-                          {analysis.credibility_score.toFixed(1)}%
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-white/60 text-xs">Fake Prob.</p>
-                        <p className="text-lg font-bold text-red-400">
-                          {analysis.fake_probability.toFixed(1)}%
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-white/60 text-xs">Bias</p>
-                        <p className="text-lg font-bold text-yellow-400">
-                          {analysis.bias_score}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-white/60 text-xs">Words</p>
-                        <p className="text-lg font-bold text-white">
-                          {analysis.metadata?.word_count?.toLocaleString() || 'N/A'}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col items-end space-y-2 ml-4">
-                    <span className="text-white/60 text-sm">
-                      {formatDate(analysis.created_at)}
-                    </span>
-                    <button className="p-2 bg-white/10 hover:bg-white/20 rounded-lg transition-all">
-                      <Eye className="w-4 h-4 text-white" />
-                    </button>
-                  </div>
+    <>
+      <h1 className="text-4xl font-extrabold tracking-tight sm:text-5xl">Your history</h1>
+      {error && <p role="alert" className="mt-4 font-semibold text-error">{error}</p>}
+      {!token ? (
+        <p className="mt-4 max-w-[60ch] text-lg">
+          Sign in to keep the stories you check and open them again.{' '}
+          <Link className="link" to="/sign-in" state={{ from: '/history' }}>Sign in</Link> or{' '}
+          <Link className="link" to="/register" state={{ from: '/history' }}>create an account</Link>.
+        </p>
+      ) : !items ? (
+        !error && <p role="status" className="mt-4">Loading…</p>
+      ) : items.length === 0 ? (
+        <p className="mt-4 text-lg">Nothing here yet. <Link className="link" to="/">Check your first story</Link></p>
+      ) : (
+        <>
+          <ul className="mt-8 divide-y divide-rule border-y border-rule">
+            {items.map((item) => (
+              <li key={item.article_id} className="grid grid-cols-[3.5rem_minmax(0,1fr)] items-center gap-x-4 gap-y-2 py-4 sm:grid-cols-[4rem_minmax(0,1fr)_auto]">
+                <span className="text-3xl font-extrabold tabular-nums text-ink">
+                  <span className="sr-only">Writing score </span>{Math.round(item.credibility_score)}
+                </span>
+                <div>
+                  <Link to={`/saved/${item.article_id}`} className="line-clamp-2 break-words font-article text-xl leading-snug text-ink underline-offset-4 hover:text-pencil hover:underline">
+                    {item.title}
+                  </Link>
+                  <p className="text-sm">
+                    {new Date(item.created_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}, {item.word_count.toLocaleString()} words
+                  </p>
                 </div>
-              </motion.div>
+                <div className="col-start-2 flex gap-2 sm:col-start-3">
+                  {asking === item.article_id ? (
+                    <>
+                      <button className="button-plain !border-error !text-error" onClick={() => remove(item.article_id)}>Delete for good</button>
+                      <button className="button-plain" onClick={() => setAsking(null)}>Keep</button>
+                    </>
+                  ) : (
+                    <button className="button-plain" onClick={() => setAsking(item.article_id)}>
+                      Delete<span className="sr-only"> {item.title}</span>
+                    </button>
+                  )}
+                </div>
+              </li>
             ))}
-          </div>
-        )}
-      </motion.div>
-    </motion.div>
+          </ul>
+          {items.length < total && <button className="button-plain mt-6" onClick={more}>Show more</button>}
+        </>
+      )}
+    </>
   );
-};
-
-export default History;
+}

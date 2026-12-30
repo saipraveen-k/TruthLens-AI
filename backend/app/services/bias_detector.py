@@ -1,9 +1,9 @@
 import re
-import numpy as np
 from textblob import TextBlob
 import logging
 from typing import Dict, Any, List
-from collections import Counter
+
+from app.utils.text import find_phrases
 
 logger = logging.getLogger(__name__)
 
@@ -63,51 +63,46 @@ class BiasDetector:
         if not self._initialized:
             await self.initialize()
         
-        try:
-            text_lower = text.lower()
-            words = text_lower.split()
-            
-            # Political leaning analysis
-            political_bias = self._analyze_political_bias(text_lower, words)
-            
-            # Loaded language analysis
-            loaded_language = self._analyze_loaded_language(text_lower, words)
-            
-            # Subjectivity analysis
-            subjectivity = self._analyze_subjectivity(text)
-            
-            # Sentiment analysis
-            sentiment = self._analyze_sentiment(text)
-            
-            # Clickbait analysis
-            clickbait = self._analyze_clickbait(text)
-            
-            # Overall bias score
-            overall_bias = self._calculate_overall_bias(
-                political_bias, loaded_language, subjectivity, clickbait
-            )
-            
-            return {
-                "political_bias": political_bias,
-                "loaded_language": loaded_language,
-                "subjectivity": subjectivity,
-                "sentiment": sentiment,
-                "clickbait": clickbait,
-                "overall_bias_score": overall_bias["score"],
-                "bias_level": overall_bias["level"],
-                "bias_indicators": overall_bias["indicators"]
-            }
-            
-        except Exception as e:
-            logger.error(f"Error in bias analysis: {e}")
-            return self._fallback_analysis(text)
-    
+        text_lower = text.lower()
+        words = text_lower.split()
+        
+        # Political leaning analysis
+        political_bias = self._analyze_political_bias(text_lower, words)
+        
+        # Loaded language analysis
+        loaded_language = self._analyze_loaded_language(text_lower, words)
+        
+        # Subjectivity analysis
+        subjectivity = self._analyze_subjectivity(text)
+        
+        # Sentiment analysis
+        sentiment = self._analyze_sentiment(text)
+        
+        # Clickbait analysis
+        clickbait = self._analyze_clickbait(text)
+        
+        # Overall bias score
+        overall_bias = self._calculate_overall_bias(
+            political_bias, loaded_language, subjectivity, clickbait
+        )
+        
+        return {
+            "political_bias": political_bias,
+            "loaded_language": loaded_language,
+            "subjectivity": subjectivity,
+            "sentiment": sentiment,
+            "clickbait": clickbait,
+            "overall_bias_score": overall_bias["score"],
+            "bias_level": overall_bias["level"],
+            "bias_indicators": overall_bias["indicators"]
+        }
+
     def _analyze_political_bias(self, text_lower: str, words: List[str]) -> Dict[str, Any]:
         """Analyze political leaning of the text"""
         
-        left_count = sum(1 for phrase in self.left_leaning_words if phrase in text_lower)
-        right_count = sum(1 for phrase in self.right_leaning_words if phrase in text_lower)
-        center_count = sum(1 for phrase in self.center_words if phrase in text_lower)
+        left_count = len(find_phrases(text_lower, self.left_leaning_words))
+        right_count = len(find_phrases(text_lower, self.right_leaning_words))
+        center_count = len(find_phrases(text_lower, self.center_words))
         
         total_political_words = left_count + right_count + center_count
         
@@ -125,32 +120,23 @@ class BiasDetector:
         left_score = left_count / total_political_words
         right_score = right_count / total_political_words
         center_score = center_count / total_political_words
-        
-        # Determine leaning
-        if left_score > right_score and left_score > center_score:
-            leaning = "left"
-            confidence = left_score
-        elif right_score > left_score and right_score > center_score:
-            leaning = "right"
-            confidence = right_score
-        elif center_score > 0.3:
-            leaning = "center"
-            confidence = center_score
-        else:
+
+        # One topic word, such as "healthcare", isn't a leaning. It takes several, mostly from one side.
+        partisan = left_count + right_count
+        confidence = abs(left_count - right_count) / partisan * min(1.0, partisan / 4) if partisan else 0.0
+        if confidence < 0.4:
             leaning = "neutral"
-            confidence = 0.5
-        
+        else:
+            leaning = "left" if left_count > right_count else "right"
+
         # Detect specific phrases
         detected_phrases = []
-        for phrase in self.left_leaning_words:
-            if phrase in text_lower:
-                detected_phrases.append(f"LEFT: {phrase}")
-        for phrase in self.right_leaning_words:
-            if phrase in text_lower:
-                detected_phrases.append(f"RIGHT: {phrase}")
-        for phrase in self.center_words:
-            if phrase in text_lower:
-                detected_phrases.append(f"CENTER: {phrase}")
+        for phrase in find_phrases(text_lower, self.left_leaning_words):
+            detected_phrases.append(f"LEFT: {phrase}")
+        for phrase in find_phrases(text_lower, self.right_leaning_words):
+            detected_phrases.append(f"RIGHT: {phrase}")
+        for phrase in find_phrases(text_lower, self.center_words):
+            detected_phrases.append(f"CENTER: {phrase}")
         
         return {
             "leaning": leaning,
@@ -164,9 +150,9 @@ class BiasDetector:
     def _analyze_loaded_language(self, text_lower: str, words: List[str]) -> Dict[str, Any]:
         """Analyze loaded language usage"""
         
-        positive_count = sum(1 for word in self.loaded_positive if word in text_lower)
-        negative_count = sum(1 for word in self.loaded_negative if word in text_lower)
-        sensational_count = sum(1 for word in self.sensational_words if word in text_lower)
+        positive_count = len(find_phrases(text_lower, self.loaded_positive))
+        negative_count = len(find_phrases(text_lower, self.loaded_negative))
+        sensational_count = len(find_phrases(text_lower, self.sensational_words))
         
         total_words = len(words)
         
@@ -176,19 +162,18 @@ class BiasDetector:
         sensational_ratio = sensational_count / max(total_words, 1)
         
         # Overall loaded language score
-        loaded_score = (positive_ratio + negative_ratio + sensational_ratio * 1.5)
+        # Five loaded words per hundred is as loaded as it gets. Very short texts count as fifty words.
+        weighted = positive_count + negative_count + sensational_count * 1.5
+        loaded_score = min(1.0, weighted / max(total_words, 50) * 20)
         
         # Find specific loaded words
         detected_words = []
-        for word in self.loaded_positive:
-            if word in text_lower:
-                detected_words.append(f"POSITIVE: {word}")
-        for word in self.loaded_negative:
-            if word in text_lower:
-                detected_words.append(f"NEGATIVE: {word}")
-        for word in self.sensational_words:
-            if word in text_lower:
-                detected_words.append(f"SENSATIONAL: {word}")
+        for word in find_phrases(text_lower, self.loaded_positive):
+            detected_words.append(f"POSITIVE: {word}")
+        for word in find_phrases(text_lower, self.loaded_negative):
+            detected_words.append(f"NEGATIVE: {word}")
+        for word in find_phrases(text_lower, self.sensational_words):
+            detected_words.append(f"SENSATIONAL: {word}")
         
         return {
             "loaded_score": round(loaded_score, 3),
@@ -377,84 +362,3 @@ class BiasDetector:
             "level": level,
             "indicators": indicators
         }
-    
-    def _fallback_analysis(self, text: str) -> Dict[str, Any]:
-        """Fallback analysis when main analysis fails"""
-        
-        return {
-            "political_bias": {
-                "leaning": "neutral",
-                "confidence": 0.0,
-                "left_score": 0.0,
-                "right_score": 0.0,
-                "center_score": 0.0,
-                "detected_phrases": []
-            },
-            "loaded_language": {
-                "loaded_score": 0.0,
-                "positive_ratio": 0.0,
-                "negative_ratio": 0.0,
-                "sensational_ratio": 0.0,
-                "detected_words": []
-            },
-            "subjectivity": {
-                "subjectivity_score": 0.5,
-                "subjectivity_level": "mixed",
-                "polarity": 0.0
-            },
-            "sentiment": {
-                "sentiment_label": "neutral",
-                "polarity": 0.0,
-                "intensity": 0.0,
-                "confidence": 0.0
-            },
-            "clickbait": {
-                "clickbait_score": 0.0,
-                "clickbait_level": "low",
-                "exclamation_count": 0,
-                "question_count": 0,
-                "caps_ratio": 0.0,
-                "matched_patterns": []
-            },
-            "overall_bias_score": 0.0,
-            "bias_level": "minimal",
-            "bias_indicators": ["Analysis failed - using fallback"],
-            "error": "Main bias analysis failed"
-        }
-    
-    async def get_model_info(self) -> Dict[str, Any]:
-        """Get model information"""
-        
-        return {
-            "type": "rule_based_bias_detection",
-            "initialized": self._initialized,
-            "features": [
-                "political_bias",
-                "loaded_language",
-                "subjectivity",
-                "sentiment",
-                "clickbait_detection"
-            ]
-        }
-    
-    async def health_check(self) -> Dict[str, Any]:
-        """Health check for the bias detector"""
-        
-        if not self._initialized:
-            return {"status": "not_initialized"}
-        
-        try:
-            # Test with sample text
-            test_text = "This is a neutral test sentence for health check."
-            result = await self.analyze(test_text)
-            
-            return {
-                "status": "healthy",
-                "test_result": result
-            }
-            
-        except Exception as e:
-            return {
-                "status": "unhealthy",
-                "error": str(e)
-            }

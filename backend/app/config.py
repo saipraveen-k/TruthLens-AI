@@ -1,72 +1,65 @@
-from pydantic_settings import BaseSettings
 from typing import List
-import os
+
+from pydantic import model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# These were once published in this repository, so anyone could sign in as anyone with them
+PUBLISHED_KEYS = {
+    "your-secret-key-here-change-in-production",
+    "your-super-secret-key-change-in-production",
+    "dev-secret-key-change-in-production",
+}
 
 
 class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", case_sensitive=False, extra="ignore")
+
     # Application
     app_name: str = "TruthLens AI"
     version: str = "1.0.0"
     debug: bool = False
     secret_key: str
-    
-    # Database
+
+    # Database: DATABASE_URL, or the separate DB_* settings
+    database_url: str = ""
     db_host: str = "localhost"
     db_port: int = 5432
     db_name: str = "truthlens_db"
     db_user: str = "postgres"
     db_password: str = "postgres"
-    
-    @property
-    def database_url(self) -> str:
-        return f"postgresql://{self.db_user}:{self.db_password}@{self.db_host}:{self.db_port}/{self.db_name}"
-    
-    # API Keys
-    news_api_key: str = ""
+
     google_translate_api_key: str = ""
-    huggingface_api_key: str = ""
-    
-    # Model Paths
+
+    # Language models. Off by default: they need requirements-models.txt and a download at first start.
+    enable_models: bool = False
     bert_model_path: str = "./models_training/saved_models/bert_fake_news.pt"
-    lstm_model_path: str = "./models_training/saved_models/lstm_fake_news.h5"
-    baseline_model_path: str = "./models_training/saved_models/baseline_model.pkl"
-    
+
     # Processing
-    max_text_length: int = 10000
-    default_language: str = "en"
+    max_text_length: int = 50000
     supported_languages: List[str] = ["en", "hi", "es", "fr", "de"]
-    
-    # Cache
-    redis_url: str = "redis://localhost:6379/0"
+    max_file_size: int = 10 * 1024 * 1024
     cache_ttl: int = 3600
-    
-    # File Upload
-    max_file_size: int = 10485760  # 10MB
-    upload_dir: str = "./uploads"
-    
-    # CORS
+
+    # Sites allowed to call the API: ALLOWED_ORIGINS as JSON, or CORS_ORIGINS separated by commas
     allowed_origins: List[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
-    
-    # Logging
+    cors_origins: str = ""
+
     log_level: str = "INFO"
-    log_file: str = "./logs/app.log"
-    
-    # Rate Limiting
-    rate_limit_per_minute: int = 60
-    
-    # Feature Flags
-    enable_multilingual: bool = True
-    enable_browser_extension: bool = True
-    enable_real_time_analysis: bool = False
-    
-    class Config:
-        env_file = ".env"
-        case_sensitive = False
+
+    @model_validator(mode="after")
+    def fill_in(self):
+        if len(self.secret_key) < 32 or self.secret_key in PUBLISHED_KEYS:
+            raise ValueError(
+                "SECRET_KEY must be your own random value of at least 32 characters. "
+                'Make one with: python -c "import secrets; print(secrets.token_hex(32))"'
+            )
+        if not self.database_url:
+            self.database_url = (
+                f"postgresql://{self.db_user}:{self.db_password}@{self.db_host}:{self.db_port}/{self.db_name}"
+            )
+        if self.cors_origins:
+            self.allowed_origins = [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        return self
 
 
-# Create global settings instance
 settings = Settings()
-
-# Ensure upload directory exists
-os.makedirs(settings.upload_dir, exist_ok=True)
-os.makedirs(os.path.dirname(settings.log_file), exist_ok=True)

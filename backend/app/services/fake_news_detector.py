@@ -1,231 +1,81 @@
-import torch
-import torch.nn as nn
-from transformers import AutoTokenizer, AutoModelForSequenceClassification
-import numpy as np
 import logging
-from typing import Dict, Any, Optional
 import os
+from typing import Any, Dict
+
+from app.config import settings
+from app.utils.text import find_phrases
 
 logger = logging.getLogger(__name__)
 
+CLICKBAIT = [
+    "shocking", "unbelievable", "miracle", "breakthrough", "secret", "revealed", "exposed",
+    "conspiracy", "cover-up", "scandal", "bombshell", "hoax", "miracle cure", "doctors hate",
+]
+SENSATIONAL = [
+    "amazing", "incredible", "stunning", "mind-blowing", "life-changing", "revolutionary",
+    "game-changing", "unprecedented", "cures all", "destroyed",
+]
+UNCERTAIN = ["allegedly", "supposedly", "rumored", "rumoured", "some say", "many people are saying", "sources claim"]
+ATTRIBUTED = [
+    "according to", "said in a statement", "told reporters", "a spokesperson", "a spokesman", "a spokeswoman",
+    "the report said", "data from", "published in", "court documents", "in an interview", "confirmed",
+]
+
 
 class FakeNewsDetector:
-    """BERT-based fake news detection model"""
-    
+    """Looks for wording that often goes with unreliable articles.
+
+    With fine-tuned weights at BERT_MODEL_PATH and ENABLE_MODELS on, a BERT classifier does this instead.
+    Without them it uses word lists: an untrained classifier would only give random answers.
+    """
+
     def __init__(self):
-        self.model_name = "bert-base-uncased"
-        self.tokenizer = None
         self.model = None
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.max_length = 512
-        self._initialized = False
-    
+        self.tokenizer = None
+
     async def initialize(self):
-        """Initialize the BERT model and tokenizer"""
-        if self._initialized:
+        if not (settings.enable_models and os.path.exists(settings.bert_model_path)):
+            logger.info("No fine-tuned model, so articles are scored by wording rules")
             return
-        
-        try:
-            logger.info("Initializing Fake News Detector...")
-            
-            # Load tokenizer
-            self.tokenizer = AutoTokenizer.from_pretrained(self.model_name)
-            
-            # Load model
-            self.model = AutoModelForSequenceClassification.from_pretrained(
-                self.model_name,
-                num_labels=2  # Binary classification: real/fake
-            )
-            
-            # Move model to device
-            self.model.to(self.device)
-            self.model.eval()
-            
-            # Try to load fine-tuned weights if available
-            model_path = os.getenv("BERT_MODEL_PATH", "./models_training/saved_models/bert_fake_news.pt")
-            if os.path.exists(model_path):
-                logger.info(f"Loading fine-tuned model from {model_path}")
-                self.model.load_state_dict(torch.load(model_path, map_location=self.device))
-            else:
-                logger.warning("Fine-tuned model not found, using pre-trained BERT")
-            
-            self._initialized = True
-            logger.info("Fake News Detector initialized successfully")
-            
-        except Exception as e:
-            logger.error(f"Failed to initialize Fake News Detector: {e}")
-            raise
-    
+        import torch
+        from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+        name = "bert-base-uncased"
+        self.tokenizer = AutoTokenizer.from_pretrained(name)
+        self.model = AutoModelForSequenceClassification.from_pretrained(name, num_labels=2)
+        self.model.load_state_dict(torch.load(settings.bert_model_path, map_location="cpu", weights_only=True))
+        self.model.eval()
+
     async def analyze(self, text: str) -> Dict[str, Any]:
-        """Analyze text for fake news probability"""
-        
-        if not self._initialized:
-            await self.initialize()
-        
-        try:
-            # Tokenize input
-            inputs = self.tokenizer(
-                text,
-                truncation=True,
-                padding=True,
-                max_length=self.max_length,
-                return_tensors="pt"
-            )
-            
-            # Move to device
-            inputs = {k: v.to(self.device) for k, v in inputs.items()}
-            
-            # Get prediction
+        features = self._features(text)
+        if self.model:
+            import torch
+
+            inputs = self.tokenizer(text, truncation=True, max_length=512, return_tensors="pt")
             with torch.no_grad():
-                outputs = self.model(**inputs)
-                logits = outputs.logits
-                probabilities = torch.softmax(logits, dim=-1)
-            
-            # Extract results
-            fake_prob = probabilities[0][1].item()  # Probability of being fake
-            real_prob = probabilities[0][0].item()  # Probability of being real
-            
-            prediction = "fake" if fake_prob > 0.5 else "real"
-            confidence = max(fake_prob, real_prob)
-            
-            # Additional analysis features
-            result = {
-                "prediction": prediction,
-                "confidence": round(confidence, 3),
-                "fake_probability": round(fake_prob, 3),
-                "real_probability": round(real_prob, 3),
-                "model": "bert",
-                "threshold": 0.5
-            }
-            
-            # Add linguistic indicators
-            result.update(self._analyze_linguistic_features(text))
-            
-            return result
-            
-        except Exception as e:
-            logger.error(f"Error in fake news analysis: {e}")
-            # Fallback to rule-based analysis
-            return self._fallback_analysis(text)
-    
-    def _analyze_linguistic_features(self, text: str) -> Dict[str, Any]:
-        """Analyze linguistic features associated with fake news"""
-        
-        features = {}
-        
-        # Clickbait indicators
-        clickbait_words = [
-            "shocking", "unbelievable", "miracle", "breakthrough", "secret",
-            "revealed", "exposed", "conspiracy", "cover-up", "scandal"
-        ]
-        
-        text_lower = text.lower()
-        clickbait_count = sum(1 for word in clickbait_words if word in text_lower)
-        features["clickbait_score"] = min(1.0, clickbait_count / 5.0)
-        
-        # Sensationalism indicators
-        sensational_words = [
-            "amazing", "incredible", "stunning", "mind-blowing", "life-changing",
-            "revolutionary", "game-changing", "historic", "unprecedented"
-        ]
-        
-        sensational_count = sum(1 for word in sensational_words if word in text_lower)
-        features["sensationalism_score"] = min(1.0, sensational_count / 5.0)
-        
-        # Uncertainty indicators
-        uncertainty_words = [
-            "might", "could", "perhaps", "maybe", "allegedly", "reportedly",
-            "supposedly", "claims", "suggests", "rumored"
-        ]
-        
-        uncertainty_count = sum(1 for word in uncertainty_words if word in text_lower)
-        word_count = len(text.split())
-        features["uncertainty_score"] = min(1.0, uncertainty_count / max(word_count * 0.1, 1))
-        
-        # Authority indicators
-        authority_words = [
-            "expert", "doctor", "scientist", "research", "study", "evidence",
-            "proof", "confirmed", "verified", "official"
-        ]
-        
-        authority_count = sum(1 for word in authority_words if word in text_lower)
-        features["authority_score"] = min(1.0, authority_count / 5.0)
-        
-        return features
-    
-    def _fallback_analysis(self, text: str) -> Dict[str, Any]:
-        """Fallback rule-based analysis when model is unavailable"""
-        
-        logger.warning("Using fallback rule-based analysis")
-        
-        text_lower = text.lower()
-        word_count = len(text.split())
-        
-        # Fake news indicators
-        fake_indicators = [
-            "fake news", "conspiracy", "hoax", "satire", "clickbait",
-            "unbelievable", "impossible", "miracle cure", "secret revealed"
-        ]
-        
-        # Real news indicators
-        real_indicators = [
-            "according to", "research shows", "study finds", "expert says",
-            "official statement", "confirmed", "verified", "evidence suggests"
-        ]
-        
-        fake_score = sum(1 for indicator in fake_indicators if indicator in text_lower)
-        real_score = sum(1 for indicator in real_indicators if indicator in text_lower)
-        
-        # Calculate probabilities
-        total_indicators = fake_score + real_score
-        if total_indicators == 0:
-            fake_prob = 0.5  # Neutral
+                fake = torch.softmax(self.model(**inputs).logits, dim=-1)[0][1].item()
+            method, confidence = "model", max(fake, 1 - fake)
         else:
-            fake_prob = fake_score / total_indicators
-        
-        prediction = "fake" if fake_prob > 0.6 else "real"
-        confidence = 0.6  # Lower confidence for rule-based
-        
+            warning = features["clickbait_score"] * 0.6 + features["sensationalism_score"] * 0.4 + features["uncertainty_score"] * 0.3
+            fake = min(0.95, max(0.05, 0.4 + warning * 0.6 - features["attribution_score"] * 0.3))
+            method, confidence = "rules", 0.5
+
         return {
-            "prediction": prediction,
-            "confidence": confidence,
-            "fake_probability": round(fake_prob, 3),
-            "real_probability": round(1 - fake_prob, 3),
-            "model": "rule_based_fallback",
-            "threshold": 0.6,
-            "note": "Using rule-based analysis due to model unavailability"
+            "prediction": "fake" if fake > 0.6 else "real",
+            "fake_probability": round(fake, 3),
+            "real_probability": round(1 - fake, 3),
+            "confidence": round(confidence, 3),
+            "method": method,
+            **features,
         }
-    
-    async def get_model_info(self) -> Dict[str, Any]:
-        """Get model information"""
-        
+
+    def _features(self, text: str) -> Dict[str, float]:
+        def score(phrases, enough):
+            return round(min(1.0, len(find_phrases(text, phrases)) / enough), 3)
+
         return {
-            "model_name": self.model_name,
-            "device": str(self.device),
-            "max_length": self.max_length,
-            "initialized": self._initialized,
-            "type": "transformer_classification"
+            "clickbait_score": score(CLICKBAIT, 3),
+            "sensationalism_score": score(SENSATIONAL, 3),
+            "uncertainty_score": score(UNCERTAIN, 2),
+            "attribution_score": score(ATTRIBUTED, 3),
         }
-    
-    async def health_check(self) -> Dict[str, Any]:
-        """Health check for the model"""
-        
-        if not self._initialized:
-            return {"status": "not_initialized"}
-        
-        try:
-            # Test with sample text
-            test_text = "This is a test sentence for health check."
-            result = await self.analyze(test_text)
-            
-            return {
-                "status": "healthy",
-                "test_result": result,
-                "device": str(self.device)
-            }
-            
-        except Exception as e:
-            return {
-                "status": "unhealthy",
-                "error": str(e)
-            }

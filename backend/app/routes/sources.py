@@ -1,189 +1,103 @@
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
-from pydantic import BaseModel
 from typing import List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func
+from sqlalchemy.orm import Session
 
 from app.models.database import get_db
 from app.models.source_model import Source
-from app.routes.auth import get_current_user, User
+from app.models.user_model import User
+from app.routes.auth import get_current_user
+from app.services.known_sources import find_source
 
 router = APIRouter()
-
-
-# Pydantic models
-class SourceResponse(BaseModel):
-    source_id: int
-    domain_name: str
-    reliability_score: Optional[float]
-    bias_rating: Optional[str]
-    factual_reporting: Optional[str]
-    country: Optional[str]
-    category: Optional[str]
-    analysis_count: int
-    fake_news_count: int
-    
-    class Config:
-        from_attributes = True
+Limit = Query(20, ge=1, le=200)
 
 
 class SourceCreate(BaseModel):
-    domain_name: str
-    reliability_score: Optional[float] = None
+    domain_name: str = Field(min_length=3, max_length=255)
+    reliability_score: Optional[float] = Field(None, ge=0, le=100)
     bias_rating: Optional[str] = None
     factual_reporting: Optional[str] = None
     country: Optional[str] = None
     category: Optional[str] = None
+    notes: Optional[str] = None
 
 
-# Routes
+class SourceResponse(SourceCreate):
+    model_config = ConfigDict(from_attributes=True)
+
+    source_id: int
+    analysis_count: int
+
+
+def active(db: Session):
+    return db.query(Source).filter(Source.is_active)
+
+
 @router.get("/", response_model=List[SourceResponse])
-async def get_sources(
-    limit: int = 100,
-    offset: int = 0,
+def list_sources(
+    limit: int = Query(100, ge=1, le=200),
+    offset: int = Query(0, ge=0),
     search: Optional[str] = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    """Get list of news sources with their reliability scores"""
-    
-    query = db.query(Source).filter(Source.is_active == True)
-    
+    sources = active(db)
     if search:
-        query = query.filter(Source.domain_name.ilike(f"%{search}%"))
-    
-    sources = query.order_by(Source.reliability_score.desc()).offset(offset).limit(limit).all()
-    
-    return sources
+        sources = sources.filter(Source.domain_name.icontains(search, autoescape=True))
+    return sources.order_by(Source.reliability_score.desc()).offset(offset).limit(limit).all()
+
+
+@router.get("/stats/overview")
+def overview(db: Session = Depends(get_db)):
+    scores = [score for (score,) in active(db).with_entities(Source.reliability_score)]
+    by_bias = (
+        active(db).filter(Source.bias_rating.isnot(None))
+        .with_entities(Source.bias_rating, func.count(Source.source_id)).group_by(Source.bias_rating)
+    )
+    rated = [s for s in scores if s is not None]
+    return {
+        "total_sources": len(scores),
+        "reliability_distribution": {
+            "high": sum(s >= 80 for s in rated),
+            "medium": sum(50 <= s < 80 for s in rated),
+            "low": sum(s < 50 for s in rated),
+        },
+        "bias_distribution": {name: count for name, count in by_bias},
+    }
+
+
+@router.get("/top/reliable", response_model=List[SourceResponse])
+def most_reliable(limit: int = Limit, db: Session = Depends(get_db)):
+    return active(db).filter(Source.reliability_score >= 70).order_by(Source.reliability_score.desc()).limit(limit).all()
+
+
+@router.get("/top/unreliable", response_model=List[SourceResponse])
+def least_reliable(limit: int = Limit, db: Session = Depends(get_db)):
+    return active(db).filter(Source.reliability_score <= 30).order_by(Source.reliability_score).limit(limit).all()
 
 
 @router.get("/{domain_name}", response_model=SourceResponse)
-async def get_source_by_domain(
-    domain_name: str,
-    db: Session = Depends(get_db)
-):
-    """Get source information by domain name"""
-    
-    source = db.query(Source).filter(
-        Source.domain_name == domain_name.lower(),
-        Source.is_active == True
-    ).first()
-    
-    if not source:
-        raise HTTPException(
-            status_code=404,
-            detail="Source not found"
-        )
-    
+def one_source(domain_name: str, db: Session = Depends(get_db)):
+    source = find_source(domain_name, db)
+    if source is None:
+        raise HTTPException(404, "That site isn't in the list.")
     return source
 
 
 @router.post("/", response_model=SourceResponse)
-async def create_source(
-    source_data: SourceCreate,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """Create or update a source (admin only)"""
-    
-    if current_user.role != "admin":
-        raise HTTPException(
-            status_code=403,
-            detail="Admin access required"
-        )
-    
-    # Check if source already exists
-    existing_source = db.query(Source).filter(
-        Source.domain_name == source_data.domain_name.lower()
-    ).first()
-    
-    if existing_source:
-        # Update existing source
-        for field, value in source_data.dict(exclude_unset=True).items():
-            setattr(existing_source, field, value)
-        
-        db.commit()
-        db.refresh(existing_source)
-        return existing_source
-    
-    # Create new source
-    new_source = Source(
-        domain_name=source_data.domain_name.lower(),
-        reliability_score=source_data.reliability_score,
-        bias_rating=source_data.bias_rating,
-        factual_reporting=source_data.factual_reporting,
-        country=source_data.country,
-        category=source_data.category
-    )
-    
-    db.add(new_source)
+def save_source(data: SourceCreate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Add a site or change its rating. Admins only."""
+    if user.role != "admin":
+        raise HTTPException(403, "Only admins can change ratings.")
+    name = data.domain_name.lower().removeprefix("www.")
+    source = db.query(Source).filter(Source.domain_name == name).first()
+    if source is None:
+        source = Source(domain_name=name)
+        db.add(source)
+    for field, value in data.model_dump(exclude_unset=True, exclude={"domain_name"}).items():
+        setattr(source, field, value)
     db.commit()
-    db.refresh(new_source)
-    
-    return new_source
-
-
-@router.get("/stats/overview")
-async def get_sources_overview(db: Session = Depends(get_db)):
-    """Get overview statistics of sources in database"""
-    
-    total_sources = db.query(Source).filter(Source.is_active == True).count()
-    
-    high_reliability = db.query(Source).filter(
-        Source.is_active == True,
-        Source.reliability_score >= 80
-    ).count()
-    
-    medium_reliability = db.query(Source).filter(
-        Source.is_active == True,
-        Source.reliability_score >= 50,
-        Source.reliability_score < 80
-    ).count()
-    
-    low_reliability = db.query(Source).filter(
-        Source.is_active == True,
-        Source.reliability_score < 50
-    ).count()
-    
-    bias_distribution = db.query(Source.bias_rating, db.func.count(Source.source_id)).filter(
-        Source.is_active == True,
-        Source.bias_rating.isnot(None)
-    ).group_by(Source.bias_rating).all()
-    
-    return {
-        "total_sources": total_sources,
-        "reliability_distribution": {
-            "high": high_reliability,
-            "medium": medium_reliability,
-            "low": low_reliability
-        },
-        "bias_distribution": dict(bias_distribution)
-    }
-
-
-@router.get("/top/reliable")
-async def get_top_reliable_sources(
-    limit: int = 20,
-    db: Session = Depends(get_db)
-):
-    """Get top most reliable sources"""
-    
-    sources = db.query(Source).filter(
-        Source.is_active == True,
-        Source.reliability_score >= 70
-    ).order_by(Source.reliability_score.desc()).limit(limit).all()
-    
-    return sources
-
-
-@router.get("/top/unreliable")
-async def get_top_unreliable_sources(
-    limit: int = 20,
-    db: Session = Depends(get_db)
-):
-    """Get top most unreliable sources"""
-    
-    sources = db.query(Source).filter(
-        Source.is_active == True,
-        Source.reliability_score <= 30
-    ).order_by(Source.reliability_score.asc()).limit(limit).all()
-    
-    return sources
+    db.refresh(source)
+    return source

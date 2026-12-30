@@ -5,3 +5,10 @@ __pycache__/
 logs/
 .env
 *.db
+frontend/dist/
+
+backups/
+nginx/ssl/
+.production
+*.db
+backend/.venv/

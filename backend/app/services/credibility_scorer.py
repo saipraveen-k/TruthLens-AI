@@ -1,6 +1,5 @@
 import logging
-from typing import Dict, Any
-import numpy as np
+from typing import Dict, Any, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -41,119 +40,106 @@ class CredibilityScorer:
                             fake_news_result: Dict[str, Any],
                             bias_result: Dict[str, Any], 
                             emotion_result: Dict[str, Any],
-                            source_reliability: float = 50.0) -> Dict[str, Any]:
+                            source_reliability: Optional[float] = None) -> Dict[str, Any]:
         """Calculate overall credibility score"""
         
         if not self._initialized:
             await self.initialize()
         
-        try:
-            # Extract individual scores
-            fake_news_score = self._calculate_fake_news_score(fake_news_result)
-            bias_score = self._calculate_bias_score(bias_result)
-            emotion_score = self._calculate_emotion_score(emotion_result)
-            source_score = source_reliability
-            linguistic_score = self._calculate_linguistic_score(fake_news_result, bias_result)
-            
-            # Calculate weighted credibility score
-            credibility_score = (
-                fake_news_score * self.weights["fake_news_confidence"] +
-                bias_score * self.weights["bias_score"] +
-                emotion_score * self.weights["emotional_manipulation"] +
-                source_score * self.weights["source_reliability"] +
-                linguistic_score * self.weights["linguistic_quality"]
-            )
-            
-            # Ensure score is within 0-100 range
-            credibility_score = max(0, min(100, credibility_score))
-            
-            # Determine credibility level
-            credibility_level = self._get_credibility_level(credibility_score)
-            
-            # Calculate fake probability (inverse of credibility)
-            fake_probability = 100 - credibility_score
-            
-            # Determine bias and emotional manipulation levels
-            bias_level = self._get_bias_level(bias_result.get("overall_bias_score", 0))
-            emotion_level = self._get_emotion_level(emotion_result.get("overall_manipulation_score", 0))
-            source_level = self._get_source_level(source_score)
-            
-            # Generate detailed breakdown
-            breakdown = {
-                "fake_news_detection": {
-                    "score": round(fake_news_score, 2),
-                    "weight": self.weights["fake_news_confidence"],
-                    "contribution": round(fake_news_score * self.weights["fake_news_confidence"], 2)
-                },
-                "bias_analysis": {
-                    "score": round(bias_score, 2),
-                    "weight": self.weights["bias_score"],
-                    "contribution": round(bias_score * self.weights["bias_score"], 2)
-                },
-                "emotional_manipulation": {
-                    "score": round(emotion_score, 2),
-                    "weight": self.weights["emotional_manipulation"],
-                    "contribution": round(emotion_score * self.weights["emotional_manipulation"], 2)
-                },
-                "source_reliability": {
-                    "score": round(source_score, 2),
-                    "weight": self.weights["source_reliability"],
-                    "contribution": round(source_score * self.weights["source_reliability"], 2)
-                },
-                "linguistic_quality": {
-                    "score": round(linguistic_score, 2),
-                    "weight": self.weights["linguistic_quality"],
-                    "contribution": round(linguistic_score * self.weights["linguistic_quality"], 2)
-                }
+        # Extract individual scores
+        fake_news_score = self._calculate_fake_news_score(fake_news_result)
+        bias_score = self._calculate_bias_score(bias_result)
+        emotion_score = self._calculate_emotion_score(emotion_result)
+        source_score = source_reliability
+        linguistic_score = self._calculate_linguistic_score(fake_news_result, bias_result)
+        
+        # Calculate weighted credibility score
+        credibility_score = (
+            fake_news_score * self.weights["fake_news_confidence"] +
+            bias_score * self.weights["bias_score"] +
+            emotion_score * self.weights["emotional_manipulation"] +
+            linguistic_score * self.weights["linguistic_quality"]
+        )
+        if source_score is not None:
+            credibility_score += source_score * self.weights["source_reliability"]
+        else:
+            # An unknown source counts neither for nor against the article
+            credibility_score /= 1 - self.weights["source_reliability"]
+        
+        # Ensure score is within 0-100 range
+        credibility_score = max(0, min(100, credibility_score))
+        
+        # Determine credibility level
+        credibility_level = self._get_credibility_level(credibility_score)
+        
+        # Calculate fake probability (inverse of credibility)
+        fake_probability = 100 - credibility_score
+        
+        # Determine bias and emotional manipulation levels
+        bias_level = self._get_bias_level(bias_result.get("overall_bias_score", 0))
+        emotion_level = self._get_emotion_level(emotion_result.get("overall_manipulation_score", 0))
+        source_level = self._get_source_level(source_score)
+        
+        # Generate detailed breakdown
+        breakdown = {
+            "fake_news_detection": {
+                "score": round(fake_news_score, 2),
+                "weight": self.weights["fake_news_confidence"],
+                "contribution": round(fake_news_score * self.weights["fake_news_confidence"], 2)
+            },
+            "bias_analysis": {
+                "score": round(bias_score, 2),
+                "weight": self.weights["bias_score"],
+                "contribution": round(bias_score * self.weights["bias_score"], 2)
+            },
+            "emotional_manipulation": {
+                "score": round(emotion_score, 2),
+                "weight": self.weights["emotional_manipulation"],
+                "contribution": round(emotion_score * self.weights["emotional_manipulation"], 2)
+            },
+            "source_reliability": {
+                "score": round(source_score, 2) if source_score is not None else None,
+                "weight": self.weights["source_reliability"] if source_score is not None else 0,
+                "contribution": round((source_score or 0) * self.weights["source_reliability"], 2)
+            },
+            "linguistic_quality": {
+                "score": round(linguistic_score, 2),
+                "weight": self.weights["linguistic_quality"],
+                "contribution": round(linguistic_score * self.weights["linguistic_quality"], 2)
             }
-            
-            # Risk factors
-            risk_factors = self._identify_risk_factors(
-                fake_news_result, bias_result, emotion_result
-            )
-            
-            # Recommendations
-            recommendations = self._generate_recommendations(
-                credibility_score, fake_news_result, bias_result, emotion_result
-            )
-            
-            return {
-                "credibility_score": round(credibility_score, 2),
-                "fake_probability": round(fake_probability, 2),
-                "credibility_level": credibility_level,
-                "bias_score": round(bias_result.get("overall_bias_score", 0) * 100, 2),
-                "bias_level": bias_level,
-                "emotional_manipulation": round(emotion_result.get("overall_manipulation_score", 0) * 100, 2),
-                "emotional_manipulation_level": emotion_level,
-                "source_reliability": round(source_score, 2),
-                "source_reliability_level": source_level,
-                "breakdown": breakdown,
-                "risk_factors": risk_factors,
-                "recommendations": recommendations,
-                "confidence": self._calculate_overall_confidence(
-                    fake_news_result, bias_result, emotion_result
-                )
-            }
-            
-        except Exception as e:
-            logger.error(f"Error in credibility scoring: {e}")
-            return self._fallback_scoring()
-    
+        }
+        
+        # Risk factors
+        risk_factors = self._identify_risk_factors(
+            fake_news_result, bias_result, emotion_result
+        )
+        
+        # Recommendations
+        recommendations = self._generate_recommendations(
+            credibility_score, fake_news_result, bias_result, emotion_result
+        )
+        
+        return {
+            "credibility_score": round(credibility_score, 2),
+            "fake_probability": round(fake_probability, 2),
+            "credibility_level": credibility_level,
+            "bias_score": round(bias_result.get("overall_bias_score", 0) * 100, 2),
+            "bias_level": bias_level,
+            "emotional_manipulation": round(emotion_result.get("overall_manipulation_score", 0) * 100, 2),
+            "emotional_manipulation_level": emotion_level,
+            "source_reliability": round(source_score, 2) if source_score is not None else None,
+            "source_reliability_level": source_level,
+            "breakdown": breakdown,
+            "risk_factors": risk_factors,
+            "recommendations": recommendations
+        }
+        
     def _calculate_fake_news_score(self, fake_news_result: Dict[str, Any]) -> float:
         """Calculate score from fake news detection"""
         
-        # Get real probability (inverse of fake probability)
         real_probability = fake_news_result.get("real_probability", 0.5)
-        confidence = fake_news_result.get("confidence", 0.5)
-        
-        # Adjust score based on confidence
-        if confidence > 0.8:
-            score = real_probability * 100
-        elif confidence > 0.6:
-            score = real_probability * 90 + 5  # Small penalty for lower confidence
-        else:
-            score = real_probability * 80 + 10  # Larger penalty for low confidence
-        
+        score = real_probability * 100
+
         # Consider linguistic indicators
         clickbait_score = fake_news_result.get("clickbait_score", 0)
         sensationalism_score = fake_news_result.get("sensationalism_score", 0)
@@ -219,7 +205,7 @@ class CredibilityScorer:
         score = 50.0  # Base score
         
         # Authority indicators
-        authority_score = fake_news_result.get("authority_score", 0)
+        authority_score = fake_news_result.get("attribution_score", 0)
         score += authority_score * 30
         
         # Uncertainty indicators
@@ -270,9 +256,11 @@ class CredibilityScorer:
         else:
             return "Minimal"
     
-    def _get_source_level(self, source_score: float) -> str:
+    def _get_source_level(self, source_score: Optional[float]) -> str:
         """Determine source reliability level"""
         
+        if source_score is None:
+            return "Unknown"
         if source_score >= 80:
             return "High"
         elif source_score >= 60:
@@ -289,27 +277,27 @@ class CredibilityScorer:
         
         # Fake news risk factors
         if fake_news_result.get("fake_probability", 0) > 0.7:
-            risk_factors.append("High probability of being fake news")
+            risk_factors.append("The wording is close to what unreliable articles use")
         
         if fake_news_result.get("clickbait_score", 0) > 0.5:
-            risk_factors.append("Clickbait characteristics detected")
+            risk_factors.append("Uses clickbait wording")
         
         # Bias risk factors
         bias_level = bias_result.get("bias_level", "")
         if bias_level in ["extreme", "high"]:
-            risk_factors.append(f"Strong {bias_result.get('political_bias', {}).get('leaning', 'political')} bias detected")
+            risk_factors.append("Uses heavily loaded or one-sided wording")
         
         if bias_result.get("subjectivity", {}).get("subjectivity_score", 0) > 0.7:
-            risk_factors.append("Highly subjective content")
+            risk_factors.append("Reads as opinion more than reporting")
         
         # Emotion risk factors
         emotion_level = emotion_result.get("manipulation_level", "")
         if emotion_level in ["very_high", "high"]:
-            risk_factors.append("Strong emotional manipulation detected")
+            risk_factors.append("Leans on emotion to persuade")
         
         dominant_emotion = emotion_result.get("emotions", {}).get("dominant_emotion", "")
         if dominant_emotion in ["fear", "anger"]:
-            risk_factors.append(f"Uses {dominant_emotion}-inducing language")
+            risk_factors.append(f"Uses words that stir up {dominant_emotion}")
         
         return risk_factors
     
@@ -318,99 +306,20 @@ class CredibilityScorer:
         
         recommendations = []
         
-        if credibility_score < 40:
-            recommendations.append("This content appears highly unreliable. Verify with trusted sources before sharing.")
-            recommendations.append("Consider checking fact-checking websites for claims made in this article.")
-        elif credibility_score < 60:
-            recommendations.append("This content shows some credibility concerns. Seek additional sources.")
-            recommendations.append("Be cautious about sharing without verification.")
-        elif credibility_score < 80:
-            recommendations.append("This content appears moderately credible but has some limitations.")
-            recommendations.append("Cross-reference with other reputable sources for complete understanding.")
+        if credibility_score < 60:
+            recommendations.append("Look for the same story from a news source you trust before you share it.")
+            recommendations.append("Search a fact-checking site for the main claim.")
         else:
-            recommendations.append("This content appears generally credible.")
-            recommendations.append("Still consider the source and context when evaluating.")
-        
+            recommendations.append("Careful writing doesn't make a claim true. Check who first reported it.")
+
         # Specific recommendations based on analysis
         if fake_news_result.get("clickbait_score", 0) > 0.5:
-            recommendations.append("Be wary of clickbait headlines that may exaggerate or mislead.")
+            recommendations.append("Read past the headline, which may promise more than the article shows.")
         
         if bias_result.get("overall_bias_score", 0) > 0.5:
-            recommendations.append("Consider the political perspective and look for balanced coverage.")
+            recommendations.append("Read how a source with a different point of view covers this.")
         
         if emotion_result.get("overall_manipulation_score", 0) > 0.5:
-            recommendations.append("Be aware of emotional manipulation tactics that may influence judgment.")
+            recommendations.append("Notice how it makes you feel, and check the facts before you react.")
         
         return recommendations
-    
-    def _calculate_overall_confidence(self, fake_news_result, bias_result, emotion_result) -> float:
-        """Calculate overall confidence in the analysis"""
-        
-        # Get individual confidences
-        fake_confidence = fake_news_result.get("confidence", 0.5)
-        bias_confidence = 0.7  # Rule-based, moderate confidence
-        emotion_confidence = emotion_result.get("emotions", {}).get("confidence", 0.5)
-        
-        # Weighted average
-        overall_confidence = (
-            fake_confidence * 0.5 +
-            bias_confidence * 0.3 +
-            emotion_confidence * 0.2
-        )
-        
-        return round(overall_confidence, 3)
-    
-    def _fallback_scoring(self) -> Dict[str, Any]:
-        """Fallback scoring when main analysis fails"""
-        
-        return {
-            "credibility_score": 50.0,
-            "fake_probability": 50.0,
-            "credibility_level": "Moderate",
-            "bias_score": 50.0,
-            "bias_level": "Medium",
-            "emotional_manipulation": 50.0,
-            "emotional_manipulation_level": "Medium",
-            "source_reliability": 50.0,
-            "source_reliability_level": "Medium",
-            "breakdown": {},
-            "risk_factors": ["Analysis failed - using default scores"],
-            "recommendations": ["Manual verification recommended due to analysis failure"],
-            "confidence": 0.1,
-            "error": "Main credibility scoring failed"
-        }
-    
-    async def get_model_info(self) -> Dict[str, Any]:
-        """Get model information"""
-        
-        return {
-            "type": "rule_based_credibility_scoring",
-            "initialized": self._initialized,
-            "weights": self.weights,
-            "thresholds": self.thresholds
-        }
-    
-    async def health_check(self) -> Dict[str, Any]:
-        """Health check for the credibility scorer"""
-        
-        if not self._initialized:
-            return {"status": "not_initialized"}
-        
-        try:
-            # Test with sample data
-            test_fake_news = {"prediction": "real", "confidence": 0.8, "real_probability": 0.8}
-            test_bias = {"overall_bias_score": 0.2}
-            test_emotion = {"overall_manipulation_score": 0.1}
-            
-            result = await self.calculate_score(test_fake_news, test_bias, test_emotion)
-            
-            return {
-                "status": "healthy",
-                "test_result": result
-            }
-            
-        except Exception as e:
-            return {
-                "status": "unhealthy",
-                "error": str(e)
-            }

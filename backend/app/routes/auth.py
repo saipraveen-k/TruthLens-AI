@@ -1,26 +1,34 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from sqlalchemy.orm import Session
-from passlib.context import CryptContext
-from jose import JWTError, jwt
-from datetime import datetime, timedelta
-from pydantic import BaseModel, EmailStr
-import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Optional
 
+import bcrypt
+import jwt
+from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.config import settings
 from app.models.database import get_db
 from app.models.user_model import User
-from app.config import settings
 
 router = APIRouter()
-security = HTTPBearer()
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+bearer = HTTPBearer(auto_error=False)
+TOKEN_LIFETIME = timedelta(hours=24)
 
 
-# Pydantic models
 class UserCreate(BaseModel):
-    name: str
+    name: str = Field(min_length=1, max_length=100)
     email: EmailStr
-    password: str
+    password: str = Field(min_length=8, max_length=72)
+
+    @field_validator("password")
+    @classmethod
+    def fits_bcrypt(cls, value: str) -> str:
+        if len(value.encode()) > 72:
+            raise ValueError("Password is too long")
+        return value
 
 
 class UserLogin(BaseModel):
@@ -29,144 +37,82 @@ class UserLogin(BaseModel):
 
 
 class UserResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     user_id: int
     name: str
     email: str
     role: str
     created_at: datetime
-    
-    class Config:
-        from_attributes = True
 
 
 class TokenResponse(BaseModel):
     access_token: str
-    token_type: str
+    token_type: str = "bearer"
     user: UserResponse
 
 
-# JWT functions
-def create_access_token(data: dict, expires_delta: timedelta = None):
-    to_encode = data.copy()
-    if expires_delta:
-        expire = datetime.utcnow() + expires_delta
-    else:
-        expire = datetime.utcnow() + timedelta(hours=24)
-    
-    to_encode.update({"exp": expire})
-    encoded_jwt = jwt.encode(to_encode, settings.secret_key, algorithm="HS256")
-    return encoded_jwt
+def unauthorized(detail: str) -> HTTPException:
+    return HTTPException(status.HTTP_401_UNAUTHORIZED, detail, headers={"WWW-Authenticate": "Bearer"})
 
 
-def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)):
+def sign_in(user: User) -> TokenResponse:
+    claims = {"sub": user.email, "exp": datetime.now(timezone.utc) + TOKEN_LIFETIME}
+    return TokenResponse(
+        access_token=jwt.encode(claims, settings.secret_key, algorithm="HS256"),
+        user=UserResponse.model_validate(user),
+    )
+
+
+def get_optional_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer), db: Session = Depends(get_db)
+) -> Optional[User]:
+    """Nobody when no token is sent. A token that is wrong or has expired is still refused."""
+    if credentials is None:
+        return None
     try:
-        payload = jwt.decode(credentials.credentials, settings.secret_key, algorithms=["HS256"])
-        email: str = payload.get("sub")
-        if email is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Could not validate credentials",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-        return email
-    except JWTError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Could not validate credentials",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-
-def get_current_user(email: str = Depends(verify_token), db: Session = Depends(get_db)):
+        email = jwt.decode(credentials.credentials, settings.secret_key, algorithms=["HS256"]).get("sub")
+    except jwt.InvalidTokenError:
+        raise unauthorized("Your sign-in has expired. Sign in again.")
     user = db.query(User).filter(User.email == email).first()
-    if user is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User not found"
-        )
+    if user is None or not user.is_active:
+        raise unauthorized("Your sign-in has expired. Sign in again.")
     return user
 
 
-# Helper functions
-def verify_password(plain_password, hashed_password):
-    return pwd_context.verify(plain_password, hashed_password)
+def get_current_user(user: Optional[User] = Depends(get_optional_user)) -> User:
+    if user is None:
+        raise unauthorized("Sign in first.")
+    return user
 
 
-def get_password_hash(password):
-    return pwd_context.hash(password)
-
-
-# Routes
 @router.post("/register", response_model=TokenResponse)
-async def register(user_data: UserCreate, db: Session = Depends(get_db)):
-    """Register a new user"""
-    
-    # Check if user already exists
-    existing_user = db.query(User).filter(User.email == user_data.email).first()
-    if existing_user:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Email already registered"
-        )
-    
-    # Create new user
-    hashed_password = get_password_hash(user_data.password)
-    db_user = User(
-        name=user_data.name,
-        email=user_data.email,
-        password_hash=hashed_password
+def register(data: UserCreate, db: Session = Depends(get_db)):
+    user = User(
+        name=data.name.strip(),
+        email=data.email.lower(),
+        password_hash=bcrypt.hashpw(data.password.encode(), bcrypt.gensalt()).decode(),
     )
-    
-    db.add(db_user)
-    db.commit()
-    db.refresh(db_user)
-    
-    # Create access token
-    access_token = create_access_token(data={"sub": db_user.email})
-    
-    return TokenResponse(
-        access_token=access_token,
-        token_type="bearer",
-        user=UserResponse.from_orm(db_user)
-    )
+    db.add(user)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "That email already has an account. Sign in instead.")
+    db.refresh(user)
+    return sign_in(user)
 
 
 @router.post("/login", response_model=TokenResponse)
-async def login(user_data: UserLogin, db: Session = Depends(get_db)):
-    """Login user"""
-    
-    # Find user
-    user = db.query(User).filter(User.email == user_data.email).first()
-    if not user or not verify_password(user_data.password, user.password_hash):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect email or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    
+def login(data: UserLogin, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.email.in_({data.email, data.email.lower()})).first()
+    if user is None or not bcrypt.checkpw(data.password.encode()[:72], user.password_hash.encode()):
+        raise unauthorized("Wrong email or password.")
     if not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Inactive user"
-        )
-    
-    # Create access token
-    access_token = create_access_token(data={"sub": user.email})
-    
-    return TokenResponse(
-        access_token=access_token,
-        token_type="bearer",
-        user=UserResponse.from_orm(user)
-    )
+        raise unauthorized("This account is switched off.")
+    return sign_in(user)
 
 
 @router.get("/me", response_model=UserResponse)
-async def get_current_user_info(current_user: User = Depends(get_current_user)):
-    """Get current user information"""
-    return UserResponse.from_orm(current_user)
-
-
-@router.post("/logout")
-async def logout():
-    """Logout user (client-side token removal)"""
-    return {"message": "Successfully logged out"}
+def me(user: User = Depends(get_current_user)):
+    return user

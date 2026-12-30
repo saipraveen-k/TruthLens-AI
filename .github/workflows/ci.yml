@@ -38,3 +38,21 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run build
+
+  docker-frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -f frontend/Dockerfile -t frontend .
+      - name: The container starts and answers
+        run: |
+          docker run -d --name smoke --add-host backend:127.0.0.1 -p 3000:3000 frontend
+          for i in $(seq 30); do curl -fsS "http://127.0.0.1:3000/" > /dev/null && exit 0; sleep 2; done
+          docker logs smoke
+          exit 1
+
+  docker-backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -f backend/Dockerfile -t backend .

@@ -69,9 +69,11 @@ jobs:
           mkdir -p nginx/ssl
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=example.com -keyout nginx/ssl/key.pem -out nginx/ssl/cert.pem
           ./deploy.sh backup
+          # Some of GitHub's runners use port 443 themselves, so the test takes another one
+          sed -i 's/"443:443"/"8443:443"/' docker-compose.prod.yml
           ./deploy.sh prod
           for path in / /api/health; do
-            curl -fsSk --retry 10 --retry-all-errors --resolve example.com:443:127.0.0.1 "https://example.com$path" > /dev/null
+            curl -fsSk --retry 10 --retry-all-errors --resolve example.com:8443:127.0.0.1 "https://example.com:8443$path" > /dev/null
           done
           # With HTTPS on, the unencrypted port must be closed
           if curl -fsS http://127.0.0.1:3000/ > /dev/null 2>&1; then exit 1; fi
